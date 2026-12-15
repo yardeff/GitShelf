@@ -1,8 +1,8 @@
 mod scanner;
 
 use scanner::{
-    inspect_commit_diff, inspect_file_diff, inspect_git_details, scan_directory, GitDetails,
-    ScanResult,
+    checkout_branch, inspect_commit_diff, inspect_file_diff, inspect_git_details,
+    list_local_branches, scan_directory, GitDetails, ScanResult,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -158,6 +158,24 @@ async fn get_file_diff(path: String, file_path: String, code: String) -> Result<
     .map_err(|e| format!("Ошибка чтения diff файла: {e}"))?
 }
 
+#[tauri::command]
+async fn list_branches(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_local_branches(PathBuf::from(path).as_path())
+    })
+    .await
+    .map_err(|e| format!("Failed to list branches: {e}"))?
+}
+
+#[tauri::command]
+async fn switch_branch(path: String, branch: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        checkout_branch(PathBuf::from(path).as_path(), &branch)
+    })
+    .await
+    .map_err(|e| format!("Failed to switch branch: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -171,7 +189,9 @@ pub fn run() {
             open_in_terminal,
             get_git_details,
             get_commit_diff,
-            get_file_diff
+            get_file_diff,
+            list_branches,
+            switch_branch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

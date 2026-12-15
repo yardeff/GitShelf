@@ -10,7 +10,17 @@ import type {
   ScanResult,
 } from "./types";
 import { parseUnifiedDiff } from "./diffParser";
+import {
+  TEST_BRANCHES,
+  TEST_DETAILS,
+  TEST_DIFF_SAMPLE,
+  TEST_ROOT_PATH,
+  TEST_SCAN_RESULT,
+} from "./mockData";
 import "./App.css";
+
+// Flip to true to preview all repo states with mock data (for screenshots).
+const TEST_MODE = false;
 
 type SortMode = "git_first" | "attention_first" | "no_git_first" | "name_asc";
 
@@ -25,6 +35,15 @@ interface ContextMenuState {
   x: number;
   y: number;
   node: FolderNode;
+}
+
+interface BranchMenuState {
+  x: number;
+  y: number;
+  node: FolderNode;
+  branches: string[];
+  loading: boolean;
+  switching: boolean;
 }
 
 interface DetailsModalState {
@@ -140,6 +159,27 @@ function attentionWeight(node: FolderNode): number {
   if (g.status === "behind") return 2;
   if (g.status === "local_only" || g.status === "empty_repo") return 3;
   return 4;
+}
+
+function updateNodeBranch(
+  nodes: FolderNode[],
+  targetPath: string,
+  newBranch: string
+): FolderNode[] {
+  return nodes.map((n) => {
+    const nextChildren =
+      n.children.length > 0
+        ? updateNodeBranch(n.children, targetPath, newBranch)
+        : n.children;
+    if (n.path === targetPath && n.git) {
+      return {
+        ...n,
+        git: { ...n.git, branch: newBranch },
+        children: nextChildren,
+      };
+    }
+    return nextChildren !== n.children ? { ...n, children: nextChildren } : n;
+  });
 }
 
 function hasAnyGit(node: FolderNode): boolean {
@@ -474,6 +514,7 @@ interface FolderRowProps {
   onOpenFolder: (path: string) => void;
   onContextMenu: (e: React.MouseEvent, node: FolderNode) => void;
   onOpenDetails: (node: FolderNode) => void;
+  onOpenBranchMenu: (e: React.MouseEvent, node: FolderNode) => void;
 }
 
 function FolderRow({
@@ -484,6 +525,7 @@ function FolderRow({
   onOpenFolder,
   onContextMenu,
   onOpenDetails,
+  onOpenBranchMenu,
 }: FolderRowProps) {
   const hasChildren = node.children.length > 0;
   const isExpanded = !!expanded[node.path];
@@ -551,10 +593,16 @@ function FolderRow({
             </span>
           )}
           {node.hasGit && node.git?.branch && (
-            <span className="branch-pill" title="Current branch">
+            <button
+              type="button"
+              className="branch-pill branch-pill-btn"
+              title="Click to switch local branch"
+              onClick={(e) => onOpenBranchMenu(e, node)}
+            >
               <IconBranch />
               <span>{node.git.branch}</span>
-            </span>
+              <span className="branch-caret">▾</span>
+            </button>
           )}
           <div className="badges-group">
             {renderStatusBadges(node, onOpenDetails)}
@@ -574,6 +622,7 @@ function FolderRow({
               onOpenFolder={onOpenFolder}
               onContextMenu={onContextMenu}
               onOpenDetails={onOpenDetails}
+              onOpenBranchMenu={onOpenBranchMenu}
             />
           ))}
         </div>
@@ -588,9 +637,36 @@ export function App() {
   const [loading, setLoading] = useState<boolean>(true);
   const [scanning, setScanning] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [sortMode, setSortMode] = useState<SortMode>("git_first");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("gitshelf_expanded");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [sortMode, setSortMode] = useState<SortMode>(() => {
+    try {
+      const saved = localStorage.getItem("gitshelf_sort_mode") as SortMode | null;
+      return saved && SORT_OPTIONS.some((o) => o.id === saved)
+        ? saved
+        : "git_first";
+    } catch {
+      return "git_first";
+    }
+  });
+  const [recentBranches, setRecentBranches] = useState<
+    Record<string, string[]>
+  >(() => {
+    try {
+      const raw = localStorage.getItem("gitshelf_recent_branches");
+      return raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [branchMenu, setBranchMenu] = useState<BranchMenuState | null>(null);
   const [detailsModal, setDetailsModal] = useState<DetailsModalState | null>(
     null
   );
@@ -604,11 +680,16 @@ export function App() {
 
   useEffect(() => {
     const blockContextMenu = (e: MouseEvent) => e.preventDefault();
-    const closeMenus = () => setContextMenu(null);
+    const closeMenus = () => {
+      setContextMenu(null);
+      setBranchMenu(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setContextMenu(null);
+        setBranchMenu(null);
         setDetailsModal(null);
+        setUpdateInfo(null);
       }
     };
     document.addEventListener("contextmenu", blockContextMenu);
@@ -630,6 +711,10 @@ export function App() {
 
   const runScan = useCallback(
     async (targetPath: string, opts?: { silent?: boolean }) => {
+      if (TEST_MODE) {
+        setScanResult(TEST_SCAN_RESULT);
+        return;
+      }
       if (isScanningRef.current) return;
       isScanningRef.current = true;
       const silent = opts?.silent ?? false;
@@ -687,6 +772,12 @@ export function App() {
   }, [rootPath, runScan]);
 
   useEffect(() => {
+    if (TEST_MODE) {
+      setRootPath(TEST_ROOT_PATH);
+      setScanResult(TEST_SCAN_RESULT);
+      setLoading(false);
+      return;
+    }
     let active = true;
     (async () => {
       try {
@@ -723,6 +814,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (TEST_MODE) {
+      setRootPath(TEST_ROOT_PATH);
+      setScanResult(TEST_SCAN_RESULT);
+      setLoading(false);
+      return;
+    }
     let active = true;
     (async () => {
       try {
@@ -768,10 +865,24 @@ export function App() {
   };
 
   const handleToggle = (path: string) => {
-    setExpanded((prev) => ({
-      ...prev,
-      [path]: !prev[path],
-    }));
+    setExpanded((prev) => {
+      const next = { ...prev, [path]: !prev[path] };
+      try {
+        localStorage.setItem("gitshelf_expanded", JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleChangeSort = (mode: SortMode) => {
+    setSortMode(mode);
+    try {
+      localStorage.setItem("gitshelf_sort_mode", mode);
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const handleOpenFolder = useCallback(async (path: string) => {
@@ -810,10 +921,128 @@ export function App() {
     }
   }, []);
 
+  const handleOpenBranchMenu = useCallback(
+    async (e: React.MouseEvent, node: FolderNode) => {
+      e.stopPropagation();
+      setContextMenu(null);
+      if (branchMenu && branchMenu.node.path === node.path) {
+        setBranchMenu(null);
+        return;
+      }
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const menuWidth = 220;
+      const menuHeight = 240;
+      const x = Math.min(rect.left, window.innerWidth - menuWidth - 12);
+      const y = Math.min(rect.bottom + 6, window.innerHeight - menuHeight - 12);
+
+      setBranchMenu({
+        x,
+        y,
+        node,
+        branches: [],
+        loading: true,
+        switching: false,
+      });
+
+      if (TEST_MODE) {
+        setBranchMenu((prev) =>
+          prev && prev.node.path === node.path
+            ? { ...prev, branches: TEST_BRANCHES, loading: false }
+            : prev
+        );
+        return;
+      }
+
+      try {
+        const list = await invoke<string[]>("list_branches", {
+          path: node.path,
+        });
+        const current = node.git?.branch ?? "";
+        const recents = recentBranches[node.path] ?? [];
+        const sorted = [...list].sort((a, b) => {
+          if (a === current) return -1;
+          if (b === current) return 1;
+          const ia = recents.indexOf(a);
+          const ib = recents.indexOf(b);
+          if (ia !== -1 && ib !== -1) return ia - ib;
+          if (ia !== -1) return -1;
+          if (ib !== -1) return 1;
+          return a.localeCompare(b, undefined, { sensitivity: "base" });
+        });
+        setBranchMenu((prev) =>
+          prev && prev.node.path === node.path
+            ? { ...prev, branches: sorted, loading: false }
+            : prev
+        );
+      } catch (err) {
+        setBranchMenu(null);
+        setError(typeof err === "string" ? err : String(err));
+      }
+    },
+    [branchMenu, recentBranches]
+  );
+
+  const handleSwitchBranch = useCallback(
+    async (node: FolderNode, targetBranch: string) => {
+      if (node.git?.branch === targetBranch) {
+        setBranchMenu(null);
+        return;
+      }
+      if (TEST_MODE) {
+        setScanResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                nodes: updateNodeBranch(prev.nodes, node.path, targetBranch),
+              }
+            : prev
+        );
+        setBranchMenu(null);
+        showToast(`Switched to ${targetBranch}`);
+        return;
+      }
+
+      setBranchMenu((prev) => (prev ? { ...prev, switching: true } : null));
+      try {
+        await invoke("switch_branch", {
+          path: node.path,
+          branch: targetBranch,
+        });
+        setRecentBranches((prev) => {
+          const prevList = prev[node.path] ?? [];
+          const nextList = [
+            targetBranch,
+            ...prevList.filter((b) => b !== targetBranch),
+          ].slice(0, 6);
+          const next = { ...prev, [node.path]: nextList };
+          try {
+            localStorage.setItem(
+              "gitshelf_recent_branches",
+              JSON.stringify(next)
+            );
+          } catch {
+            // Ignore storage errors
+          }
+          return next;
+        });
+        setBranchMenu(null);
+        showToast(`Switched to ${targetBranch}`);
+        if (rootPath) {
+          void runScan(rootPath, { silent: true });
+        }
+      } catch (err) {
+        setBranchMenu(null);
+        setError(typeof err === "string" ? err : String(err));
+      }
+    },
+    [rootPath, runScan, showToast]
+  );
+
   const handleRowContextMenu = useCallback(
     (e: React.MouseEvent, node: FolderNode) => {
       e.preventDefault();
       e.stopPropagation();
+      setBranchMenu(null);
       const menuWidth = 230;
       const menuHeight = node.git?.remoteUrl ? 178 : 138;
       const x = Math.min(e.clientX, window.innerWidth - menuWidth - 12);
@@ -826,6 +1055,15 @@ export function App() {
   const handleOpenDetails = useCallback(async (node: FolderNode) => {
     if (!node.git) return;
     setExpandedDiff(null);
+    if (TEST_MODE) {
+      setDetailsModal({
+        node,
+        loading: false,
+        data: TEST_DETAILS,
+        error: null,
+      });
+      return;
+    }
     setDetailsModal({ node, loading: true, data: null, error: null });
     try {
       const data = await invoke<GitDetails>("get_git_details", {
@@ -848,6 +1086,15 @@ export function App() {
       const key = `commit:${hash}`;
       if (expandedDiff?.key === key) {
         setExpandedDiff(null);
+        return;
+      }
+      if (TEST_MODE) {
+        setExpandedDiff({
+          key,
+          loading: false,
+          text: TEST_DIFF_SAMPLE,
+          error: null,
+        });
         return;
       }
       setExpandedDiff({ key, loading: true, text: null, error: null });
@@ -874,6 +1121,16 @@ export function App() {
       const key = `file:${filePath}`;
       if (expandedDiff?.key === key) {
         setExpandedDiff(null);
+        return;
+      }
+      if (TEST_MODE) {
+        setExpandedDiff({
+          key,
+          fileName: filePath,
+          loading: false,
+          text: TEST_DIFF_SAMPLE,
+          error: null,
+        });
         return;
       }
       setExpandedDiff({
@@ -1002,7 +1259,7 @@ export function App() {
               className={`sort-pill ${
                 sortMode === opt.id ? "sort-pill-active" : ""
               }`}
-              onClick={() => setSortMode(opt.id)}
+              onClick={() => handleChangeSort(opt.id)}
             >
               {opt.label}
             </button>
@@ -1014,7 +1271,10 @@ export function App() {
 
       <section
         className="tree-container"
-        onScroll={() => setContextMenu(null)}
+        onScroll={() => {
+          setContextMenu(null);
+          setBranchMenu(null);
+        }}
       >
         {scanning && !scanResult ? (
           <div className="empty-state">Scanning folders...</div>
@@ -1031,10 +1291,50 @@ export function App() {
               onOpenFolder={handleOpenFolder}
               onContextMenu={handleRowContextMenu}
               onOpenDetails={handleOpenDetails}
+              onOpenBranchMenu={handleOpenBranchMenu}
             />
           ))
         )}
       </section>
+
+      {branchMenu && (
+        <div
+          className="branch-menu"
+          style={{ left: branchMenu.x, top: branchMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="branch-menu-head">Local branches</div>
+          {branchMenu.loading ? (
+            <div className="branch-menu-empty">Loading...</div>
+          ) : branchMenu.branches.length === 0 ? (
+            <div className="branch-menu-empty">No local branches</div>
+          ) : (
+            <div className="branch-menu-list">
+              {branchMenu.branches.map((branch) => {
+                const isCurrent = branch === branchMenu.node.git?.branch;
+                return (
+                  <button
+                    key={branch}
+                    type="button"
+                    className={`branch-menu-item ${
+                      isCurrent ? "branch-menu-item-active" : ""
+                    }`}
+                    disabled={branchMenu.switching}
+                    onClick={() =>
+                      handleSwitchBranch(branchMenu.node, branch)
+                    }
+                  >
+                    <span className="branch-check">
+                      {isCurrent ? "✓" : ""}
+                    </span>
+                    <span className="branch-menu-name">{branch}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {contextMenu && (
         <div
@@ -1232,40 +1532,48 @@ export function App() {
       )}
 
       {updateInfo && (
-        <div className="update-popup" role="dialog" aria-label="Update available">
-          <div className="update-popup-header">
-            <span className="update-popup-title">Update available</span>
-            <button
-              type="button"
-              className="update-popup-close"
-              aria-label="Dismiss"
-              onClick={() => setUpdateInfo(null)}
-            >
-              ✕
-            </button>
-          </div>
-          <div className="update-popup-desc">
-            v{updateInfo.currentVersion} → <strong>v{updateInfo.latestVersion}</strong>
-          </div>
-          <div className="update-popup-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setUpdateInfo(null)}
-            >
-              Later
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                void openUrl(updateInfo.url);
-                setUpdateInfo(null);
-              }}
-            >
+        <div
+          className="update-backdrop"
+          onClick={() => setUpdateInfo(null)}
+        >
+          <div
+            className="update-modal"
+            role="dialog"
+            aria-label="Update available"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="update-modal-icon">
               <IconExternalLink />
-              <span>Download</span>
-            </button>
+            </div>
+            <h2 className="update-modal-title">Update available</h2>
+            <div className="update-modal-version">
+              <span>v{updateInfo.currentVersion}</span>
+              <span className="update-arrow">→</span>
+              <strong>v{updateInfo.latestVersion}</strong>
+            </div>
+            <p className="update-modal-desc">
+              A new version of GitShelf is available on GitHub Releases.
+            </p>
+            <div className="update-modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setUpdateInfo(null)}
+              >
+                Later
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  void openUrl(updateInfo.url);
+                  setUpdateInfo(null);
+                }}
+              >
+                <IconExternalLink />
+                <span>Download</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

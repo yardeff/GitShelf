@@ -568,6 +568,26 @@ pub fn inspect_file_diff(repo_path: &Path, file_path: &str, code: &str) -> Resul
     }
 }
 
+pub fn list_local_branches(repo_path: &Path) -> Result<Vec<String>, String> {
+    let out = run_git(
+        repo_path,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )?;
+    let mut branches: Vec<String> = out
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    branches.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    Ok(branches)
+}
+
+pub fn checkout_branch(repo_path: &Path, branch: &str) -> Result<(), String> {
+    run_git(repo_path, &["switch", branch])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
