@@ -1,6 +1,9 @@
 mod scanner;
 
-use scanner::{inspect_git_details, scan_directory, GitDetails, ScanResult};
+use scanner::{
+    inspect_commit_diff, inspect_file_diff, inspect_git_details, scan_directory, GitDetails,
+    ScanResult,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -137,6 +140,24 @@ async fn get_git_details(path: String, has_upstream: bool) -> Result<GitDetails,
     .map_err(|e| format!("Ошибка чтения деталей Git: {e}"))?
 }
 
+#[tauri::command]
+async fn get_commit_diff(path: String, hash: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        inspect_commit_diff(PathBuf::from(path).as_path(), &hash)
+    })
+    .await
+    .map_err(|e| format!("Ошибка чтения diff коммита: {e}"))?
+}
+
+#[tauri::command]
+async fn get_file_diff(path: String, file_path: String, code: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        inspect_file_diff(PathBuf::from(path).as_path(), &file_path, &code)
+    })
+    .await
+    .map_err(|e| format!("Ошибка чтения diff файла: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -148,7 +169,9 @@ pub fn run() {
             scan_root,
             open_in_explorer,
             open_in_terminal,
-            get_git_details
+            get_git_details,
+            get_commit_diff,
+            get_file_diff
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -32,6 +32,49 @@ interface DetailsModalState {
   error: string | null;
 }
 
+interface ExpandedDiffState {
+  key: string;
+  loading: boolean;
+  text: string | null;
+  error: string | null;
+}
+
+function DiffBlock({ diff }: { diff: ExpandedDiffState }) {
+  if (diff.loading) {
+    return <div className="diff-box diff-loading">Загрузка diff...</div>;
+  }
+  if (diff.error) {
+    return <div className="diff-box diff-error">{diff.error}</div>;
+  }
+  const lines = (diff.text ?? "").split("\n");
+  return (
+    <div className="diff-box">
+      {lines.map((line, i) => {
+        let cls = "diff-line";
+        if (
+          line.startsWith("+++") ||
+          line.startsWith("---") ||
+          line.startsWith("diff --git") ||
+          line.startsWith("index ")
+        ) {
+          cls += " diff-meta";
+        } else if (line.startsWith("@@")) {
+          cls += " diff-hunk";
+        } else if (line.startsWith("+")) {
+          cls += " diff-add";
+        } else if (line.startsWith("-")) {
+          cls += " diff-del";
+        }
+        return (
+          <div key={i} className={cls}>
+            {line || " "}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function attentionWeight(node: FolderNode): number {
   if (!node.hasGit || !node.git) return 5;
   const g = node.git;
@@ -494,6 +537,9 @@ export function App() {
   const [detailsModal, setDetailsModal] = useState<DetailsModalState | null>(
     null
   );
+  const [expandedDiff, setExpandedDiff] = useState<ExpandedDiffState | null>(
+    null
+  );
   const [toast, setToast] = useState<string | null>(null);
   const isScanningRef = useRef<boolean>(false);
 
@@ -684,6 +730,7 @@ export function App() {
 
   const handleOpenDetails = useCallback(async (node: FolderNode) => {
     if (!node.git) return;
+    setExpandedDiff(null);
     setDetailsModal({ node, loading: true, data: null, error: null });
     try {
       const data = await invoke<GitDetails>("get_git_details", {
@@ -700,6 +747,59 @@ export function App() {
       });
     }
   }, []);
+
+  const handleToggleCommitDiff = useCallback(
+    async (repoPath: string, hash: string) => {
+      const key = `commit:${hash}`;
+      if (expandedDiff?.key === key) {
+        setExpandedDiff(null);
+        return;
+      }
+      setExpandedDiff({ key, loading: true, text: null, error: null });
+      try {
+        const text = await invoke<string>("get_commit_diff", {
+          path: repoPath,
+          hash,
+        });
+        setExpandedDiff({ key, loading: false, text, error: null });
+      } catch (err) {
+        setExpandedDiff({
+          key,
+          loading: false,
+          text: null,
+          error: typeof err === "string" ? err : String(err),
+        });
+      }
+    },
+    [expandedDiff]
+  );
+
+  const handleToggleFileDiff = useCallback(
+    async (repoPath: string, filePath: string, code: string) => {
+      const key = `file:${filePath}`;
+      if (expandedDiff?.key === key) {
+        setExpandedDiff(null);
+        return;
+      }
+      setExpandedDiff({ key, loading: true, text: null, error: null });
+      try {
+        const text = await invoke<string>("get_file_diff", {
+          path: repoPath,
+          filePath,
+          code,
+        });
+        setExpandedDiff({ key, loading: false, text, error: null });
+      } catch (err) {
+        setExpandedDiff({
+          key,
+          loading: false,
+          text: null,
+          error: typeof err === "string" ? err : String(err),
+        });
+      }
+    },
+    [expandedDiff]
+  );
 
   const sortedNodes = useMemo(() => {
     if (!scanResult) return [];
@@ -927,12 +1027,35 @@ export function App() {
                         Коммиты к отправке ({detailsModal.data.commits.length})
                       </div>
                       <div className="detail-list">
-                        {detailsModal.data.commits.map((c) => (
-                          <div key={c.hash} className="detail-item">
-                            <span className="commit-hash">{c.hash}</span>
-                            <span className="detail-text">{c.message}</span>
-                          </div>
-                        ))}
+                        {detailsModal.data.commits.map((c) => {
+                          const key = `commit:${c.hash}`;
+                          const isOpen = expandedDiff?.key === key;
+                          return (
+                            <div key={c.hash} className="detail-entry">
+                              <button
+                                type="button"
+                                className={`detail-item detail-item-btn ${
+                                  isOpen ? "detail-item-active" : ""
+                                }`}
+                                onClick={() =>
+                                  handleToggleCommitDiff(
+                                    detailsModal.node.path,
+                                    c.hash
+                                  )
+                                }
+                              >
+                                <span className="commit-hash">{c.hash}</span>
+                                <span className="detail-text">{c.message}</span>
+                                <span className="detail-chevron">
+                                  {isOpen ? "▾" : "▸"}
+                                </span>
+                              </button>
+                              {isOpen && expandedDiff && (
+                                <DiffBlock diff={expandedDiff} />
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -945,15 +1068,37 @@ export function App() {
                       <div className="detail-list">
                         {detailsModal.data.files.map((f, idx) => {
                           const tag = fileCodeLabel(f.code);
+                          const key = `file:${f.path}`;
+                          const isOpen = expandedDiff?.key === key;
                           return (
                             <div
                               key={`${f.path}-${idx}`}
-                              className="detail-item"
+                              className="detail-entry"
                             >
-                              <span className={`file-tag ${tag.cls}`}>
-                                {tag.text}
-                              </span>
-                              <span className="detail-path">{f.path}</span>
+                              <button
+                                type="button"
+                                className={`detail-item detail-item-btn ${
+                                  isOpen ? "detail-item-active" : ""
+                                }`}
+                                onClick={() =>
+                                  handleToggleFileDiff(
+                                    detailsModal.node.path,
+                                    f.path,
+                                    f.code
+                                  )
+                                }
+                              >
+                                <span className={`file-tag ${tag.cls}`}>
+                                  {tag.text}
+                                </span>
+                                <span className="detail-path">{f.path}</span>
+                                <span className="detail-chevron">
+                                  {isOpen ? "▾" : "▸"}
+                                </span>
+                              </button>
+                              {isOpen && expandedDiff && (
+                                <DiffBlock diff={expandedDiff} />
+                              )}
                             </div>
                           );
                         })}

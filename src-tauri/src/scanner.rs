@@ -506,6 +506,68 @@ pub fn inspect_git_details(repo_path: &Path, has_upstream: bool) -> Result<GitDe
     Ok(GitDetails { files, commits })
 }
 
+fn truncate_diff(text: String) -> String {
+    const MAX_LINES: usize = 450;
+    let mut out = String::new();
+    let mut count = 0usize;
+    for line in text.lines() {
+        if count >= MAX_LINES {
+            out.push_str("\n... (diff обрезан, показано первых 450 строк)");
+            break;
+        }
+        if count > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+        count += 1;
+    }
+    out
+}
+
+pub fn inspect_commit_diff(repo_path: &Path, hash: &str) -> Result<String, String> {
+    let out = run_git(
+        repo_path,
+        &["show", "--no-color", "--stat", "--patch", hash],
+    )?;
+    Ok(truncate_diff(out))
+}
+
+pub fn inspect_file_diff(repo_path: &Path, file_path: &str, code: &str) -> Result<String, String> {
+    if code == "??" {
+        let full = repo_path.join(file_path);
+        let bytes = fs::read(&full).map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+        if bytes.iter().take(4096).any(|&b| b == 0) {
+            return Ok("[Бинарный файл]".to_string());
+        }
+        let content = String::from_utf8_lossy(&bytes);
+        let formatted: Vec<String> = content.lines().map(|l| format!("+{l}")).collect();
+        return Ok(truncate_diff(formatted.join("\n")));
+    }
+
+    let out = match run_git(repo_path, &["diff", "HEAD", "--no-color", "--", file_path]) {
+        Ok(s) if !s.trim().is_empty() => s,
+        _ => {
+            let unstaged = run_git(repo_path, &["diff", "--no-color", "--", file_path])
+                .unwrap_or_default();
+            if !unstaged.trim().is_empty() {
+                unstaged
+            } else {
+                run_git(
+                    repo_path,
+                    &["diff", "--cached", "--no-color", "--", file_path],
+                )
+                .unwrap_or_default()
+            }
+        }
+    };
+
+    if out.trim().is_empty() {
+        Ok("[Нет текстовых изменений или бинарный файл]".to_string())
+    } else {
+        Ok(truncate_diff(out))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
