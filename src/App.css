@@ -167,6 +167,16 @@ body {
   color: var(--text);
 }
 
+.version-pill {
+  font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
 .root-path-pill {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -919,6 +929,79 @@ body {
 .file-tag-del {
   background: rgba(252, 165, 165, 0.12);
   color: #fca5a5;
+}
+
+/* Update Available Popup */
+.update-popup {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 1050;
+  width: 280px;
+  background: #16161b;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 15px 16px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.update-popup-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-popup-close {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+
+.update-popup-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.update-popup-desc {
+  font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.update-popup-desc strong {
+  color: #6ee7b7;
+}
+
+.update-popup-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 12.5px;
+  border-radius: 9px;
 }
 
 /* Toast */

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -39,6 +40,30 @@ interface ExpandedDiffState {
   loading: boolean;
   text: string | null;
   error: string | null;
+}
+
+interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  url: string;
+}
+
+function compareSemver(a: string, b: string): number {
+  const parse = (v: string) =>
+    v
+      .replace(/^v/i, "")
+      .split("-")[0]
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va !== vb) return va - vb;
+  }
+  return 0;
 }
 
 function DiffBlock({ diff }: { diff: ExpandedDiffState }) {
@@ -572,6 +597,8 @@ export function App() {
   const [expandedDiff, setExpandedDiff] = useState<ExpandedDiffState | null>(
     null
   );
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const isScanningRef = useRef<boolean>(false);
 
@@ -658,6 +685,42 @@ export function App() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [rootPath, runScan]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const current = await getVersion();
+        if (!active) return;
+        setAppVersion(current);
+
+        const res = await fetch(
+          "https://api.github.com/repos/yardeff/GitShelf/releases/latest",
+          { headers: { Accept: "application/vnd.github+json" } }
+        );
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          tag_name?: string;
+          html_url?: string;
+        };
+        if (!data.tag_name || !data.html_url) return;
+        const latest = data.tag_name.replace(/^v/i, "");
+        if (compareSemver(latest, current) > 0) {
+          setUpdateInfo({
+            currentVersion: current,
+            latestVersion: latest,
+            url: data.html_url,
+          });
+        }
+      } catch {
+        // Ignore network/rate-limit errors silently
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -895,6 +958,9 @@ export function App() {
               <IconShelfLogo />
             </span>
             <span className="brand">GitShelf</span>
+            {appVersion && (
+              <span className="version-pill">v{appVersion}</span>
+            )}
           </div>
           <div
             className="root-path-pill"
@@ -1161,6 +1227,45 @@ export function App() {
                 </>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {updateInfo && (
+        <div className="update-popup" role="dialog" aria-label="Update available">
+          <div className="update-popup-header">
+            <span className="update-popup-title">Update available</span>
+            <button
+              type="button"
+              className="update-popup-close"
+              aria-label="Dismiss"
+              onClick={() => setUpdateInfo(null)}
+            >
+              ✕
+            </button>
+          </div>
+          <div className="update-popup-desc">
+            v{updateInfo.currentVersion} → <strong>v{updateInfo.latestVersion}</strong>
+          </div>
+          <div className="update-popup-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setUpdateInfo(null)}
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                void openUrl(updateInfo.url);
+                setUpdateInfo(null);
+              }}
+            >
+              <IconExternalLink />
+              <span>Download</span>
+            </button>
           </div>
         </div>
       )}
