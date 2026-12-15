@@ -11,6 +11,9 @@
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="License" />
     </a>
+    <a href="https://t.me/yardev_code">
+      <img src="https://img.shields.io/badge/Telegram-%40yardev__code-18181b?style=flat-square&logo=telegram&logoColor=26A5E4" alt="Telegram @yardev_code" />
+    </a>
   </p>
 </div>
 
@@ -64,6 +67,10 @@ npm run tauri dev
 ```bash
 npm run tauri build
 ```
+
+## Author
+
+Built by **yardev** — more projects and dev notes on [Telegram](https://t.me/yardev_code).
 
 ## License
 
