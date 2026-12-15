@@ -1,0 +1,959 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type {
+  FolderNode,
+  GitDetails,
+  GitInfo,
+  ScanResult,
+} from "./types";
+import "./App.css";
+
+type SortMode = "git_first" | "attention_first" | "no_git_first" | "name_asc";
+
+const SORT_OPTIONS: { id: SortMode; label: string }[] = [
+  { id: "git_first", label: "Сначала с Git" },
+  { id: "attention_first", label: "Сначала с изменениями" },
+  { id: "no_git_first", label: "Сначала без Git" },
+  { id: "name_asc", label: "По имени (А–Я)" },
+];
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  node: FolderNode;
+}
+
+interface DetailsModalState {
+  node: FolderNode;
+  loading: boolean;
+  data: GitDetails | null;
+  error: string | null;
+}
+
+function attentionWeight(node: FolderNode): number {
+  if (!node.hasGit || !node.git) return 5;
+  const g = node.git;
+  if (g.status === "error") return 0;
+  if (g.status === "unpushed" || g.dirtyCount > 0) return 1;
+  if (g.status === "behind") return 2;
+  if (g.status === "local_only" || g.status === "empty_repo") return 3;
+  return 4;
+}
+
+function sortNodes(nodes: FolderNode[], mode: SortMode): FolderNode[] {
+  const sorted = [...nodes].sort((a, b) => {
+    if (mode === "git_first") {
+      if (a.hasGit !== b.hasGit) return a.hasGit ? -1 : 1;
+    } else if (mode === "no_git_first") {
+      if (a.hasGit !== b.hasGit) return a.hasGit ? 1 : -1;
+    } else if (mode === "attention_first") {
+      const wa = attentionWeight(a);
+      const wb = attentionWeight(b);
+      if (wa !== wb) return wa - wb;
+    }
+    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  });
+
+  return sorted.map((node) =>
+    node.children.length > 0
+      ? { ...node, children: sortNodes(node.children, mode) }
+      : node
+  );
+}
+
+function fileCodeLabel(code: string): { text: string; cls: string } {
+  if (code === "??") return { text: "новый", cls: "file-tag-new" };
+  if (code.includes("D")) return { text: "удалён", cls: "file-tag-del" };
+  if (code.includes("A")) return { text: "добавлен", cls: "file-tag-new" };
+  if (code.includes("R")) return { text: "переименован", cls: "file-tag-mod" };
+  return { text: "изменён", cls: "file-tag-mod" };
+}
+
+function formatCommitAge(ts: number | null): string | null {
+  if (!ts) return null;
+  const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (diffSec < 60) return "только что";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins} мин назад`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} ч назад`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days} дн назад`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months} мес назад`;
+  const years = Math.floor(months / 12);
+  return `${years} г назад`;
+}
+
+function IconShelfLogo() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 6h16" />
+      <path d="M4 12h16" />
+      <path d="M4 18h10" />
+      <circle cx="18" cy="18" r="2.2" />
+    </svg>
+  );
+}
+
+function IconFolder({ isGit }: { isGit: boolean }) {
+  if (isGit) {
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.6.8l1.2 1.6a2 2 0 0 0 1.6.8H19a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+        <circle cx="12" cy="13.5" r="2" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.6.8l1.2 1.6a2 2 0 0 0 1.6.8H19a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+    </svg>
+  );
+}
+
+function IconChevron({ expanded }: { expanded: boolean }) {
+  return (
+    <svg
+      className={`chevron-svg ${expanded ? "chevron-svg-open" : ""}`}
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <polyline points="9 18 15 12 9 6" />
+    </svg>
+  );
+}
+
+function IconBranch() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="6" y1="3" x2="6" y2="15" />
+      <circle cx="18" cy="6" r="3" />
+      <circle cx="6" cy="18" r="3" />
+      <path d="M18 9a9 9 0 0 1-9 9" />
+    </svg>
+  );
+}
+
+function IconRefresh({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      className={spinning ? "spin" : ""}
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
+  );
+}
+
+function IconFolderPick() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.6.8l1.2 1.6a2 2 0 0 0 1.6.8H19a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+    </svg>
+  );
+}
+
+function IconTerminal() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <polyline points="4 17 10 11 4 5" />
+      <line x1="12" y1="19" x2="20" y2="19" />
+    </svg>
+  );
+}
+
+function IconCopy() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+function IconExternalLink() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+      <polyline points="15 3 21 3 21 9" />
+      <line x1="10" y1="14" x2="21" y2="3" />
+    </svg>
+  );
+}
+
+function renderStatusBadges(
+  node: FolderNode,
+  onOpenDetails: (node: FolderNode) => void
+) {
+  if (!node.hasGit || !node.git) {
+    return (
+      <span className="badge badge-muted" title="Обычная папка без Git">
+        <span className="badge-dot" />
+        Без Git
+      </span>
+    );
+  }
+
+  const git: GitInfo = node.git;
+  const badges: React.ReactNode[] = [];
+
+  switch (git.status) {
+    case "synced":
+      badges.push(
+        <span
+          key="synced"
+          className="badge badge-synced"
+          title="Все файлы закоммичены и отправлены на GitHub"
+        >
+          <span className="badge-dot" />
+          Как на GitHub
+        </span>
+      );
+      break;
+    case "unpushed":
+      badges.push(
+        <button
+          key="unpushed"
+          type="button"
+          className="badge badge-unpushed badge-clickable"
+          title="Нажмите, чтобы посмотреть коммиты и файлы"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenDetails(node);
+          }}
+        >
+          <span className="badge-dot" />
+          {git.ahead > 0 ? `Ждёт push (+${git.ahead})` : "Ветка не на GitHub"}
+        </button>
+      );
+      break;
+    case "dirty":
+      badges.push(
+        <button
+          key="dirty"
+          type="button"
+          className="badge badge-dirty badge-clickable"
+          title="Нажмите, чтобы посмотреть незакоммиченные файлы"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenDetails(node);
+          }}
+        >
+          <span className="badge-dot" />
+          Не закоммичено ({git.dirtyCount})
+        </button>
+      );
+      break;
+    case "behind":
+      badges.push(
+        <span
+          key="behind"
+          className="badge badge-behind"
+          title={`На GitHub есть ${git.behind} новых коммитов, которых нет локально`}
+        >
+          <span className="badge-dot" />
+          Отстаёт (-{git.behind})
+        </span>
+      );
+      break;
+    case "local_only":
+      badges.push(
+        <span
+          key="local"
+          className="badge badge-local"
+          title="Git подключён, но удалённый репозиторий (GitHub / remote) не привязан"
+        >
+          <span className="badge-dot" />
+          Только на ПК
+        </span>
+      );
+      break;
+    case "empty_repo":
+      badges.push(
+        <span
+          key="empty"
+          className="badge badge-local"
+          title="Репозиторий создан, но в нём ещё нет ни одного коммита"
+        >
+          <span className="badge-dot" />
+          Нет коммитов
+        </span>
+      );
+      break;
+    case "error":
+      badges.push(
+        <span
+          key="error"
+          className="badge badge-error"
+          title={git.error ?? "Не удалось прочитать статус Git"}
+        >
+          <span className="badge-dot" />
+          Ошибка Git
+        </span>
+      );
+      break;
+    default:
+      break;
+  }
+
+  if (git.status !== "dirty" && git.dirtyCount > 0) {
+    badges.push(
+      <button
+        key="extra-dirty"
+        type="button"
+        className="badge badge-dirty badge-clickable"
+        title="Нажмите, чтобы посмотреть незакоммиченные файлы"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenDetails(node);
+        }}
+      >
+        <span className="badge-dot" />
+        Не закоммичено ({git.dirtyCount})
+      </button>
+    );
+  }
+
+  if (git.status !== "behind" && git.behind > 0) {
+    badges.push(
+      <span
+        key="extra-behind"
+        className="badge badge-behind"
+        title={`Отстаёт на ${git.behind} коммитов`}
+      >
+        -{git.behind}
+      </span>
+    );
+  }
+
+  return badges;
+}
+
+interface FolderRowProps {
+  node: FolderNode;
+  depth: number;
+  expanded: Record<string, boolean>;
+  onToggle: (path: string) => void;
+  onOpenFolder: (path: string) => void;
+  onContextMenu: (e: React.MouseEvent, node: FolderNode) => void;
+  onOpenDetails: (node: FolderNode) => void;
+}
+
+function FolderRow({
+  node,
+  depth,
+  expanded,
+  onToggle,
+  onOpenFolder,
+  onContextMenu,
+  onOpenDetails,
+}: FolderRowProps) {
+  const hasChildren = node.children.length > 0;
+  const isExpanded = !!expanded[node.path];
+
+  return (
+    <div className="folder-branch">
+      <div
+        className={`folder-row ${hasChildren ? "folder-row-clickable" : ""} ${
+          depth > 0 ? "folder-row-nested" : ""
+        }`}
+        style={{ paddingLeft: `${18 + depth * 26}px` }}
+        onClick={hasChildren ? () => onToggle(node.path) : undefined}
+        onDoubleClick={() => onOpenFolder(node.path)}
+        onContextMenu={(e) => onContextMenu(e, node)}
+        title={node.path}
+      >
+        <div className="folder-left">
+          {hasChildren ? (
+            <button
+              type="button"
+              className="chevron-btn"
+              aria-label={isExpanded ? "Свернуть" : "Раскрыть"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggle(node.path);
+              }}
+            >
+              <IconChevron expanded={isExpanded} />
+            </button>
+          ) : (
+            <span className="chevron-spacer" />
+          )}
+
+          <span
+            className={`folder-icon ${
+              node.hasGit ? "folder-icon-git" : "folder-icon-plain"
+            }`}
+          >
+            <IconFolder isGit={node.hasGit} />
+          </span>
+
+          <span
+            className={`folder-name ${
+              node.hasGit ? "folder-name-git" : "folder-name-plain"
+            }`}
+          >
+            {node.name}
+          </span>
+
+          {node.nestedGitCount > 0 && (
+            <span className="nested-pill">
+              +{node.nestedGitCount} внутри
+            </span>
+          )}
+        </div>
+
+        <div className="folder-right">
+          {node.hasGit && node.git?.lastCommitTs && (
+            <span className="commit-age" title="Последний коммит">
+              {formatCommitAge(node.git.lastCommitTs)}
+            </span>
+          )}
+          {node.hasGit && node.git?.branch && (
+            <span className="branch-pill" title="Текущая ветка">
+              <IconBranch />
+              <span>{node.git.branch}</span>
+            </span>
+          )}
+          <div className="badges-group">
+            {renderStatusBadges(node, onOpenDetails)}
+          </div>
+        </div>
+      </div>
+
+      {hasChildren && isExpanded && (
+        <div className="folder-children">
+          {node.children.map((child) => (
+            <FolderRow
+              key={child.path}
+              node={child}
+              depth={depth + 1}
+              expanded={expanded}
+              onToggle={onToggle}
+              onOpenFolder={onOpenFolder}
+              onContextMenu={onContextMenu}
+              onOpenDetails={onOpenDetails}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function App() {
+  const [rootPath, setRootPath] = useState<string | null>(null);
+  const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [scanning, setScanning] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [sortMode, setSortMode] = useState<SortMode>("git_first");
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [detailsModal, setDetailsModal] = useState<DetailsModalState | null>(
+    null
+  );
+  const [toast, setToast] = useState<string | null>(null);
+  const isScanningRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const blockContextMenu = (e: MouseEvent) => e.preventDefault();
+    const closeMenus = () => setContextMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setContextMenu(null);
+        setDetailsModal(null);
+      }
+    };
+    document.addEventListener("contextmenu", blockContextMenu);
+    window.addEventListener("click", closeMenus);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("contextmenu", blockContextMenu);
+      window.removeEventListener("click", closeMenus);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 1800);
+  }, []);
+
+  const runScan = useCallback(
+    async (targetPath: string, opts?: { silent?: boolean }) => {
+      if (isScanningRef.current) return;
+      isScanningRef.current = true;
+      const silent = opts?.silent ?? false;
+      if (!silent) {
+        setScanning(true);
+        setError(null);
+      }
+      try {
+        const result = await invoke<ScanResult>("scan_root", {
+          path: targetPath,
+        });
+        setScanResult(result);
+      } catch (err) {
+        if (!silent) {
+          setError(typeof err === "string" ? err : String(err));
+        }
+      } finally {
+        isScanningRef.current = false;
+        if (!silent) {
+          setScanning(false);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!rootPath) return;
+
+    const refreshIfActive = () => {
+      if (!document.hidden && document.hasFocus()) {
+        void runScan(rootPath, { silent: true });
+      }
+    };
+
+    const onFocus = () => {
+      void runScan(rootPath, { silent: true });
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void runScan(rootPath, { silent: true });
+      }
+    };
+
+    const intervalId = window.setInterval(refreshIfActive, 5000);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [rootPath, runScan]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const saved = await invoke<string | null>("get_saved_root");
+        if (!active) return;
+        if (saved) {
+          setRootPath(saved);
+          await runScan(saved);
+        }
+      } catch (err) {
+        if (active) {
+          setError(typeof err === "string" ? err : String(err));
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [runScan]);
+
+  const handlePickFolder = async () => {
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: "Выберите папку с проектами",
+      });
+      if (!selected || typeof selected !== "string") {
+        return;
+      }
+      await invoke("set_saved_root", { path: selected });
+      setRootPath(selected);
+      setExpanded({});
+      await runScan(selected);
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    }
+  };
+
+  const handleToggle = (path: string) => {
+    setExpanded((prev) => ({
+      ...prev,
+      [path]: !prev[path],
+    }));
+  };
+
+  const handleOpenFolder = useCallback(async (path: string) => {
+    try {
+      await invoke("open_in_explorer", { path });
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    }
+  }, []);
+
+  const handleOpenTerminal = useCallback(async (path: string) => {
+    try {
+      await invoke("open_in_terminal", { path });
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    }
+  }, []);
+
+  const handleCopyPath = useCallback(
+    async (path: string) => {
+      try {
+        await navigator.clipboard.writeText(path);
+        showToast("Путь скопирован");
+      } catch {
+        setError("Не удалось скопировать путь");
+      }
+    },
+    [showToast]
+  );
+
+  const handleOpenGitHub = useCallback(async (url: string) => {
+    try {
+      await openUrl(url);
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    }
+  }, []);
+
+  const handleRowContextMenu = useCallback(
+    (e: React.MouseEvent, node: FolderNode) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const menuWidth = 230;
+      const menuHeight = node.git?.remoteUrl ? 178 : 138;
+      const x = Math.min(e.clientX, window.innerWidth - menuWidth - 12);
+      const y = Math.min(e.clientY, window.innerHeight - menuHeight - 12);
+      setContextMenu({ x, y, node });
+    },
+    []
+  );
+
+  const handleOpenDetails = useCallback(async (node: FolderNode) => {
+    if (!node.git) return;
+    setDetailsModal({ node, loading: true, data: null, error: null });
+    try {
+      const data = await invoke<GitDetails>("get_git_details", {
+        path: node.path,
+        hasUpstream: node.git.hasUpstream,
+      });
+      setDetailsModal({ node, loading: false, data, error: null });
+    } catch (err) {
+      setDetailsModal({
+        node,
+        loading: false,
+        data: null,
+        error: typeof err === "string" ? err : String(err),
+      });
+    }
+  }, []);
+
+  const sortedNodes = useMemo(() => {
+    if (!scanResult) return [];
+    return sortNodes(scanResult.nodes, sortMode);
+  }, [scanResult, sortMode]);
+
+  if (loading) {
+    return (
+      <main className="app-shell centered">
+        <div className="muted-text">Загрузка GitShelf...</div>
+      </main>
+    );
+  }
+
+  if (!rootPath) {
+    return (
+      <main className="app-shell centered">
+        <div className="setup-card">
+          <div className="setup-icon-wrap">
+            <IconShelfLogo />
+          </div>
+          <div className="setup-logo">GitShelf</div>
+          <h1 className="setup-title">Выбери папку с проектами</h1>
+          <p className="setup-desc">
+            Покажу все папки внутри: где есть Git, где ждут коммиты на отправку,
+            где есть незакоммиченные файлы и что лежит внутри других папок.
+          </p>
+          {error && <div className="error-banner">{error}</div>}
+          <button
+            type="button"
+            className="btn btn-primary btn-lg"
+            onClick={handlePickFolder}
+          >
+            <IconFolderPick />
+            <span>Выбрать папку</span>
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <div className="brand-wrap">
+            <span className="brand-icon">
+              <IconShelfLogo />
+            </span>
+            <span className="brand">GitShelf</span>
+          </div>
+          <div
+            className="root-path-pill"
+            title={rootPath}
+            onDoubleClick={() => handleOpenFolder(rootPath)}
+          >
+            {rootPath}
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handlePickFolder}
+            disabled={scanning}
+          >
+            <IconFolderPick />
+            <span>Сменить папку</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => runScan(rootPath)}
+            disabled={scanning}
+          >
+            <IconRefresh spinning={scanning} />
+            <span>{scanning ? "Сканирую..." : "Обновить"}</span>
+          </button>
+        </div>
+      </header>
+
+      <section className="toolbar-row">
+        <div className="sort-pills" role="group" aria-label="Сортировка">
+          {SORT_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`sort-pill ${
+                sortMode === opt.id ? "sort-pill-active" : ""
+              }`}
+              onClick={() => setSortMode(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {error && <div className="error-banner">{error}</div>}
+
+      <section
+        className="tree-container"
+        onScroll={() => setContextMenu(null)}
+      >
+        {scanning && !scanResult ? (
+          <div className="empty-state">Сканирую папки...</div>
+        ) : scanResult && sortedNodes.length === 0 ? (
+          <div className="empty-state">В этой папке нет подпапок</div>
+        ) : (
+          sortedNodes.map((node) => (
+            <FolderRow
+              key={node.path}
+              node={node}
+              depth={0}
+              expanded={expanded}
+              onToggle={handleToggle}
+              onOpenFolder={handleOpenFolder}
+              onContextMenu={handleRowContextMenu}
+              onOpenDetails={handleOpenDetails}
+            />
+          ))
+        )}
+      </section>
+
+      {contextMenu && (
+        <div
+          className="context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="context-item"
+            onClick={() => {
+              const p = contextMenu.node.path;
+              setContextMenu(null);
+              handleOpenFolder(p);
+            }}
+          >
+            <IconFolderPick />
+            <span>Открыть в Проводнике</span>
+          </button>
+          <button
+            type="button"
+            className="context-item"
+            onClick={() => {
+              const p = contextMenu.node.path;
+              setContextMenu(null);
+              handleOpenTerminal(p);
+            }}
+          >
+            <IconTerminal />
+            <span>Открыть в терминале</span>
+          </button>
+          {contextMenu.node.git?.remoteUrl && (
+            <button
+              type="button"
+              className="context-item"
+              onClick={() => {
+                const url = contextMenu.node.git!.remoteUrl!;
+                setContextMenu(null);
+                handleOpenGitHub(url);
+              }}
+            >
+              <IconExternalLink />
+              <span>Открыть на GitHub</span>
+            </button>
+          )}
+          <div className="context-divider" />
+          <button
+            type="button"
+            className="context-item"
+            onClick={() => {
+              const p = contextMenu.node.path;
+              setContextMenu(null);
+              handleCopyPath(p);
+            }}
+          >
+            <IconCopy />
+            <span>Скопировать путь</span>
+          </button>
+        </div>
+      )}
+
+      {detailsModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setDetailsModal(null)}
+        >
+          <div
+            className="modal-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="modal-title-wrap">
+                <span className="modal-title">{detailsModal.node.name}</span>
+                {detailsModal.node.git?.branch && (
+                  <span className="branch-pill">
+                    <IconBranch />
+                    <span>{detailsModal.node.git.branch}</span>
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="modal-close"
+                aria-label="Закрыть"
+                onClick={() => setDetailsModal(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal-body">
+              {detailsModal.loading ? (
+                <div className="modal-empty">Загрузка деталей...</div>
+              ) : detailsModal.error ? (
+                <div className="error-banner">{detailsModal.error}</div>
+              ) : (
+                <>
+                  {detailsModal.data && detailsModal.data.commits.length > 0 && (
+                    <div className="detail-section">
+                      <div className="detail-heading">
+                        Коммиты к отправке ({detailsModal.data.commits.length})
+                      </div>
+                      <div className="detail-list">
+                        {detailsModal.data.commits.map((c) => (
+                          <div key={c.hash} className="detail-item">
+                            <span className="commit-hash">{c.hash}</span>
+                            <span className="detail-text">{c.message}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {detailsModal.data && detailsModal.data.files.length > 0 && (
+                    <div className="detail-section">
+                      <div className="detail-heading">
+                        Незакоммиченные файлы ({detailsModal.data.files.length})
+                      </div>
+                      <div className="detail-list">
+                        {detailsModal.data.files.map((f, idx) => {
+                          const tag = fileCodeLabel(f.code);
+                          return (
+                            <div
+                              key={`${f.path}-${idx}`}
+                              className="detail-item"
+                            >
+                              <span className={`file-tag ${tag.cls}`}>
+                                {tag.text}
+                              </span>
+                              <span className="detail-path">{f.path}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {detailsModal.data &&
+                    detailsModal.data.commits.length === 0 &&
+                    detailsModal.data.files.length === 0 && (
+                      <div className="modal-empty">
+                        Нет незакоммиченных файлов и коммитов к отправке
+                      </div>
+                    )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
+    </main>
+  );
+}
+
+export default App;
