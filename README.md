@@ -4,16 +4,10 @@
   <p><strong>Fast, offline-first desktop app to inspect Git status, unpushed commits, and side-by-side diffs across all your project folders.</strong></p>
 
   <p>
-    <a href="https://github.com/yardeff/GitShelf/releases/latest">
-      <img src="https://img.shields.io/github/v/release/yardeff/GitShelf?style=flat-square&color=18181b&label=release" alt="Latest Release" />
-    </a>
-    <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20ARM64-18181b?style=flat-square" alt="Platform" />
-    <a href="LICENSE">
-      <img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="License" />
-    </a>
-    <a href="https://t.me/yardev_code">
-      <img src="https://img.shields.io/badge/Telegram-%40yardev__code-18181b?style=flat-square&logo=telegram&logoColor=26A5E4" alt="Telegram @yardev_code" />
-    </a>
+    <a href="https://github.com/yardeff/GitShelf/releases/latest"><img src="https://img.shields.io/github/v/release/yardeff/GitShelf?style=flat&label=release&labelColor=111114&color=27272a" alt="Latest Release" /></a>
+    <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20ARM64-27272a?style=flat&labelColor=111114" alt="Platform" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272a?style=flat&labelColor=111114" alt="License" /></a>
+    <a href="https://t.me/yardev_code"><img src="https://img.shields.io/badge/Telegram-%40yardev__code-27272a?style=flat&labelColor=111114&logo=telegram&logoColor=26A5E4" alt="Telegram @yardev_code" /></a>
   </p>
 </div>
 
