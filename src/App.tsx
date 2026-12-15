@@ -8,15 +8,16 @@ import type {
   GitInfo,
   ScanResult,
 } from "./types";
+import { parseUnifiedDiff } from "./diffParser";
 import "./App.css";
 
 type SortMode = "git_first" | "attention_first" | "no_git_first" | "name_asc";
 
 const SORT_OPTIONS: { id: SortMode; label: string }[] = [
-  { id: "git_first", label: "Сначала с Git" },
-  { id: "attention_first", label: "Сначала с изменениями" },
-  { id: "no_git_first", label: "Сначала без Git" },
-  { id: "name_asc", label: "По имени (А–Я)" },
+  { id: "git_first", label: "Git first" },
+  { id: "attention_first", label: "Changes first" },
+  { id: "no_git_first", label: "No Git first" },
+  { id: "name_asc", label: "Name (A–Z)" },
 ];
 
 interface ContextMenuState {
@@ -34,43 +35,74 @@ interface DetailsModalState {
 
 interface ExpandedDiffState {
   key: string;
+  fileName?: string;
   loading: boolean;
   text: string | null;
   error: string | null;
 }
 
 function DiffBlock({ diff }: { diff: ExpandedDiffState }) {
+  const parsedFiles = useMemo(() => {
+    if (!diff.text) return [];
+    return parseUnifiedDiff(diff.text, diff.fileName);
+  }, [diff.text, diff.fileName]);
+
   if (diff.loading) {
-    return <div className="diff-box diff-loading">Загрузка diff...</div>;
+    return <div className="diff-box diff-loading">Loading diff...</div>;
   }
   if (diff.error) {
     return <div className="diff-box diff-error">{diff.error}</div>;
   }
-  const lines = (diff.text ?? "").split("\n");
+
+  if (parsedFiles.length === 0) {
+    return (
+      <div className="diff-box diff-loading">
+        {diff.text?.trim() || "No text changes"}
+      </div>
+    );
+  }
+
   return (
-    <div className="diff-box">
-      {lines.map((line, i) => {
-        let cls = "diff-line";
-        if (
-          line.startsWith("+++") ||
-          line.startsWith("---") ||
-          line.startsWith("diff --git") ||
-          line.startsWith("index ")
-        ) {
-          cls += " diff-meta";
-        } else if (line.startsWith("@@")) {
-          cls += " diff-hunk";
-        } else if (line.startsWith("+")) {
-          cls += " diff-add";
-        } else if (line.startsWith("-")) {
-          cls += " diff-del";
-        }
-        return (
-          <div key={i} className={cls}>
-            {line || " "}
+    <div className="split-diff-wrapper">
+      {parsedFiles.map((file) => (
+        <div key={file.name} className="split-file-card">
+          <div className="split-file-header">
+            <span className="split-file-name">{file.name}</span>
+            <div className="split-file-stats">
+              {file.additions > 0 && (
+                <span className="stat-plus">+{file.additions}</span>
+              )}
+              {file.deletions > 0 && (
+                <span className="stat-minus">-{file.deletions}</span>
+              )}
+            </div>
           </div>
-        );
-      })}
+
+          {file.hunks.map((hunk, hIdx) => (
+            <div key={hIdx} className="split-hunk">
+              {hIdx > 0 && <div className="split-hunk-sep" />}
+              {hunk.rows.map((row, rIdx) => (
+                <div key={rIdx} className="split-row">
+                  <div className={`split-cell split-cell-${row.leftType}`}>
+                    <span className="split-num">{row.leftNum ?? ""}</span>
+                    <span className="split-code">
+                      {row.leftType === "empty" ? "" : row.leftText || " "}
+                    </span>
+                  </div>
+                  <div
+                    className={`split-cell split-cell-right split-cell-${row.rightType}`}
+                  >
+                    <span className="split-num">{row.rightNum ?? ""}</span>
+                    <span className="split-code">
+                      {row.rightType === "empty" ? "" : row.rightText || " "}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
@@ -116,27 +148,27 @@ function sortNodes(nodes: FolderNode[], mode: SortMode): FolderNode[] {
 }
 
 function fileCodeLabel(code: string): { text: string; cls: string } {
-  if (code === "??") return { text: "новый", cls: "file-tag-new" };
-  if (code.includes("D")) return { text: "удалён", cls: "file-tag-del" };
-  if (code.includes("A")) return { text: "добавлен", cls: "file-tag-new" };
-  if (code.includes("R")) return { text: "переименован", cls: "file-tag-mod" };
-  return { text: "изменён", cls: "file-tag-mod" };
+  if (code === "??") return { text: "new", cls: "file-tag-new" };
+  if (code.includes("D")) return { text: "deleted", cls: "file-tag-del" };
+  if (code.includes("A")) return { text: "added", cls: "file-tag-new" };
+  if (code.includes("R")) return { text: "renamed", cls: "file-tag-mod" };
+  return { text: "modified", cls: "file-tag-mod" };
 }
 
 function formatCommitAge(ts: number | null): string | null {
   if (!ts) return null;
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - ts);
-  if (diffSec < 60) return "только что";
+  if (diffSec < 60) return "just now";
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins} мин назад`;
+  if (mins < 60) return `${mins}m ago`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours} ч назад`;
+  if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
-  if (days < 30) return `${days} дн назад`;
+  if (days < 30) return `${days}d ago`;
   const months = Math.floor(days / 30);
-  if (months < 12) return `${months} мес назад`;
+  if (months < 12) return `${months}mo ago`;
   const years = Math.floor(months / 12);
-  return `${years} г назад`;
+  return `${years}y ago`;
 }
 
 function IconShelfLogo() {
@@ -259,17 +291,17 @@ function renderStatusBadges(
       return (
         <span
           className="badge badge-nested"
-          title="В этой папке нет своего Git, но внутри есть подпапки с Git"
+          title="No Git in this folder, but subfolders contain Git repositories"
         >
           <span className="badge-dot" />
-          Есть Git внутри ({node.nestedGitCount})
+          Git inside ({node.nestedGitCount})
         </span>
       );
     }
     return (
-      <span className="badge badge-muted" title="Обычная папка без Git">
+      <span className="badge badge-muted" title="Plain folder without Git">
         <span className="badge-dot" />
-        Без Git
+        No Git
       </span>
     );
   }
@@ -283,10 +315,10 @@ function renderStatusBadges(
         <span
           key="synced"
           className="badge badge-synced"
-          title="Все файлы закоммичены и отправлены на GitHub"
+          title="All changes are committed and pushed"
         >
           <span className="badge-dot" />
-          Как на GitHub
+          Synced
         </span>
       );
       break;
@@ -296,14 +328,14 @@ function renderStatusBadges(
           key="unpushed"
           type="button"
           className="badge badge-unpushed badge-clickable"
-          title="Нажмите, чтобы посмотреть коммиты и файлы"
+          title="Click to inspect unpushed commits and files"
           onClick={(e) => {
             e.stopPropagation();
             onOpenDetails(node);
           }}
         >
           <span className="badge-dot" />
-          {git.ahead > 0 ? `Ждёт push (+${git.ahead})` : "Ветка не на GitHub"}
+          {git.ahead > 0 ? `Push +${git.ahead}` : "Branch not pushed"}
         </button>
       );
       break;
@@ -313,14 +345,14 @@ function renderStatusBadges(
           key="dirty"
           type="button"
           className="badge badge-dirty badge-clickable"
-          title="Нажмите, чтобы посмотреть незакоммиченные файлы"
+          title="Click to inspect uncommitted files"
           onClick={(e) => {
             e.stopPropagation();
             onOpenDetails(node);
           }}
         >
           <span className="badge-dot" />
-          Не закоммичено ({git.dirtyCount})
+          Uncommitted ({git.dirtyCount})
         </button>
       );
       break;
@@ -329,10 +361,10 @@ function renderStatusBadges(
         <span
           key="behind"
           className="badge badge-behind"
-          title={`На GitHub есть ${git.behind} новых коммитов, которых нет локально`}
+          title={`Remote is ahead by ${git.behind} commits`}
         >
           <span className="badge-dot" />
-          Отстаёт (-{git.behind})
+          Behind -{git.behind}
         </span>
       );
       break;
@@ -341,10 +373,10 @@ function renderStatusBadges(
         <span
           key="local"
           className="badge badge-local"
-          title="Git подключён, но удалённый репозиторий (GitHub / remote) не привязан"
+          title="Git initialized, no remote configured"
         >
           <span className="badge-dot" />
-          Только на ПК
+          Local only
         </span>
       );
       break;
@@ -353,10 +385,10 @@ function renderStatusBadges(
         <span
           key="empty"
           className="badge badge-local"
-          title="Репозиторий создан, но в нём ещё нет ни одного коммита"
+          title="Repository has no commits yet"
         >
           <span className="badge-dot" />
-          Нет коммитов
+          Empty repo
         </span>
       );
       break;
@@ -365,10 +397,10 @@ function renderStatusBadges(
         <span
           key="error"
           className="badge badge-error"
-          title={git.error ?? "Не удалось прочитать статус Git"}
+          title={git.error ?? "Failed to read Git status"}
         >
           <span className="badge-dot" />
-          Ошибка Git
+          Git error
         </span>
       );
       break;
@@ -382,14 +414,14 @@ function renderStatusBadges(
         key="extra-dirty"
         type="button"
         className="badge badge-dirty badge-clickable"
-        title="Нажмите, чтобы посмотреть незакоммиченные файлы"
+        title="Click to inspect uncommitted files"
         onClick={(e) => {
           e.stopPropagation();
           onOpenDetails(node);
         }}
       >
         <span className="badge-dot" />
-        Не закоммичено ({git.dirtyCount})
+        Uncommitted ({git.dirtyCount})
       </button>
     );
   }
@@ -399,7 +431,7 @@ function renderStatusBadges(
       <span
         key="extra-behind"
         className="badge badge-behind"
-        title={`Отстаёт на ${git.behind} коммитов`}
+        title={`Behind by ${git.behind} commits`}
       >
         -{git.behind}
       </span>
@@ -448,7 +480,7 @@ function FolderRow({
             <button
               type="button"
               className="chevron-btn"
-              aria-label={isExpanded ? "Свернуть" : "Раскрыть"}
+              aria-label={isExpanded ? "Collapse" : "Expand"}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggle(node.path);
@@ -482,19 +514,19 @@ function FolderRow({
 
           {node.hasGit && node.nestedGitCount > 0 && (
             <span className="nested-pill">
-              +{node.nestedGitCount} внутри
+              +{node.nestedGitCount} nested
             </span>
           )}
         </div>
 
         <div className="folder-right">
           {node.hasGit && node.git?.lastCommitTs && (
-            <span className="commit-age" title="Последний коммит">
+            <span className="commit-age" title="Last commit">
               {formatCommitAge(node.git.lastCommitTs)}
             </span>
           )}
           {node.hasGit && node.git?.branch && (
-            <span className="branch-pill" title="Текущая ветка">
+            <span className="branch-pill" title="Current branch">
               <IconBranch />
               <span>{node.git.branch}</span>
             </span>
@@ -658,7 +690,7 @@ export function App() {
       const selected = await open({
         directory: true,
         multiple: false,
-        title: "Выберите папку с проектами",
+        title: "Select project folder",
       });
       if (!selected || typeof selected !== "string") {
         return;
@@ -699,9 +731,9 @@ export function App() {
     async (path: string) => {
       try {
         await navigator.clipboard.writeText(path);
-        showToast("Путь скопирован");
+        showToast("Path copied");
       } catch {
-        setError("Не удалось скопировать путь");
+        setError("Failed to copy path");
       }
     },
     [showToast]
@@ -781,17 +813,30 @@ export function App() {
         setExpandedDiff(null);
         return;
       }
-      setExpandedDiff({ key, loading: true, text: null, error: null });
+      setExpandedDiff({
+        key,
+        fileName: filePath,
+        loading: true,
+        text: null,
+        error: null,
+      });
       try {
         const text = await invoke<string>("get_file_diff", {
           path: repoPath,
           filePath,
           code,
         });
-        setExpandedDiff({ key, loading: false, text, error: null });
+        setExpandedDiff({
+          key,
+          fileName: filePath,
+          loading: false,
+          text,
+          error: null,
+        });
       } catch (err) {
         setExpandedDiff({
           key,
+          fileName: filePath,
           loading: false,
           text: null,
           error: typeof err === "string" ? err : String(err),
@@ -809,7 +854,7 @@ export function App() {
   if (loading) {
     return (
       <main className="app-shell centered">
-        <div className="muted-text">Загрузка GitShelf...</div>
+        <div className="muted-text">Loading GitShelf...</div>
       </main>
     );
   }
@@ -822,10 +867,10 @@ export function App() {
             <IconShelfLogo />
           </div>
           <div className="setup-logo">GitShelf</div>
-          <h1 className="setup-title">Выбери папку с проектами</h1>
+          <h1 className="setup-title">Choose a project folder</h1>
           <p className="setup-desc">
-            Покажу все папки внутри: где есть Git, где ждут коммиты на отправку,
-            где есть незакоммиченные файлы и что лежит внутри других папок.
+            Inspects every folder inside: Git status, unpushed commits,
+            uncommitted changes, and nested repositories.
           </p>
           {error && <div className="error-banner">{error}</div>}
           <button
@@ -834,7 +879,7 @@ export function App() {
             onClick={handlePickFolder}
           >
             <IconFolderPick />
-            <span>Выбрать папку</span>
+            <span>Select folder</span>
           </button>
         </div>
       </main>
@@ -868,7 +913,7 @@ export function App() {
             disabled={scanning}
           >
             <IconFolderPick />
-            <span>Сменить папку</span>
+            <span>Change folder</span>
           </button>
           <button
             type="button"
@@ -877,13 +922,13 @@ export function App() {
             disabled={scanning}
           >
             <IconRefresh spinning={scanning} />
-            <span>{scanning ? "Сканирую..." : "Обновить"}</span>
+            <span>{scanning ? "Scanning..." : "Refresh"}</span>
           </button>
         </div>
       </header>
 
       <section className="toolbar-row">
-        <div className="sort-pills" role="group" aria-label="Сортировка">
+        <div className="sort-pills" role="group" aria-label="Sort">
           {SORT_OPTIONS.map((opt) => (
             <button
               key={opt.id}
@@ -906,9 +951,9 @@ export function App() {
         onScroll={() => setContextMenu(null)}
       >
         {scanning && !scanResult ? (
-          <div className="empty-state">Сканирую папки...</div>
+          <div className="empty-state">Scanning folders...</div>
         ) : scanResult && sortedNodes.length === 0 ? (
-          <div className="empty-state">В этой папке нет подпапок</div>
+          <div className="empty-state">No subfolders found</div>
         ) : (
           sortedNodes.map((node) => (
             <FolderRow
@@ -941,7 +986,7 @@ export function App() {
             }}
           >
             <IconFolderPick />
-            <span>Открыть в Проводнике</span>
+            <span>Open in Explorer</span>
           </button>
           <button
             type="button"
@@ -953,7 +998,7 @@ export function App() {
             }}
           >
             <IconTerminal />
-            <span>Открыть в терминале</span>
+            <span>Open in Terminal</span>
           </button>
           {contextMenu.node.git?.remoteUrl && (
             <button
@@ -966,7 +1011,7 @@ export function App() {
               }}
             >
               <IconExternalLink />
-              <span>Открыть на GitHub</span>
+              <span>Open on GitHub</span>
             </button>
           )}
           <div className="context-divider" />
@@ -980,7 +1025,7 @@ export function App() {
             }}
           >
             <IconCopy />
-            <span>Скопировать путь</span>
+            <span>Copy path</span>
           </button>
         </div>
       )}
@@ -1007,7 +1052,7 @@ export function App() {
               <button
                 type="button"
                 className="modal-close"
-                aria-label="Закрыть"
+                aria-label="Close"
                 onClick={() => setDetailsModal(null)}
               >
                 ✕
@@ -1016,7 +1061,7 @@ export function App() {
 
             <div className="modal-body">
               {detailsModal.loading ? (
-                <div className="modal-empty">Загрузка деталей...</div>
+                <div className="modal-empty">Loading details...</div>
               ) : detailsModal.error ? (
                 <div className="error-banner">{detailsModal.error}</div>
               ) : (
@@ -1024,7 +1069,7 @@ export function App() {
                   {detailsModal.data && detailsModal.data.commits.length > 0 && (
                     <div className="detail-section">
                       <div className="detail-heading">
-                        Коммиты к отправке ({detailsModal.data.commits.length})
+                        Unpushed commits ({detailsModal.data.commits.length})
                       </div>
                       <div className="detail-list">
                         {detailsModal.data.commits.map((c) => {
@@ -1063,7 +1108,7 @@ export function App() {
                   {detailsModal.data && detailsModal.data.files.length > 0 && (
                     <div className="detail-section">
                       <div className="detail-heading">
-                        Незакоммиченные файлы ({detailsModal.data.files.length})
+                        Uncommitted files ({detailsModal.data.files.length})
                       </div>
                       <div className="detail-list">
                         {detailsModal.data.files.map((f, idx) => {
@@ -1110,7 +1155,7 @@ export function App() {
                     detailsModal.data.commits.length === 0 &&
                     detailsModal.data.files.length === 0 && (
                       <div className="modal-empty">
-                        Нет незакоммиченных файлов и коммитов к отправке
+                        No uncommitted files or unpushed commits
                       </div>
                     )}
                 </>

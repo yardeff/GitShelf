@@ -507,12 +507,12 @@ pub fn inspect_git_details(repo_path: &Path, has_upstream: bool) -> Result<GitDe
 }
 
 fn truncate_diff(text: String) -> String {
-    const MAX_LINES: usize = 450;
+    const MAX_LINES: usize = 2000;
     let mut out = String::new();
     let mut count = 0usize;
     for line in text.lines() {
         if count >= MAX_LINES {
-            out.push_str("\n... (diff обрезан, показано первых 450 строк)");
+            out.push_str("\n... (diff truncated at 2000 lines)");
             break;
         }
         if count > 0 {
@@ -535,9 +535,9 @@ pub fn inspect_commit_diff(repo_path: &Path, hash: &str) -> Result<String, Strin
 pub fn inspect_file_diff(repo_path: &Path, file_path: &str, code: &str) -> Result<String, String> {
     if code == "??" {
         let full = repo_path.join(file_path);
-        let bytes = fs::read(&full).map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+        let bytes = fs::read(&full).map_err(|e| format!("Failed to read file: {e}"))?;
         if bytes.iter().take(4096).any(|&b| b == 0) {
-            return Ok("[Бинарный файл]".to_string());
+            return Ok("[Binary file]".to_string());
         }
         let content = String::from_utf8_lossy(&bytes);
         let formatted: Vec<String> = content.lines().map(|l| format!("+{l}")).collect();
@@ -562,7 +562,7 @@ pub fn inspect_file_diff(repo_path: &Path, file_path: &str, code: &str) -> Resul
     };
 
     if out.trim().is_empty() {
-        Ok("[Нет текстовых изменений или бинарный файл]".to_string())
+        Ok("[No text changes or binary file]".to_string())
     } else {
         Ok(truncate_diff(out))
     }

@@ -604,9 +604,8 @@ body {
 }
 
 .modal-card {
-  width: 100%;
-  max-width: 720px;
-  max-height: 82vh;
+  width: min(1040px, 94vw);
+  max-height: 86vh;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 18px;
@@ -760,27 +759,124 @@ body {
   color: #fca5a5;
 }
 
-.diff-line {
-  white-space: pre;
+/* GitHub-style Side-by-Side Split Diff */
+.split-diff-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  user-select: text;
+}
+
+.split-file-card {
+  background: #08080a;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.split-file-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  background: #141419;
+  border-bottom: 1px solid var(--border);
+}
+
+.split-file-name {
+  font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.split-file-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.stat-plus {
+  color: #6ee7b7;
+}
+
+.stat-minus {
+  color: #fca5a5;
+}
+
+.split-hunk-sep {
+  height: 6px;
+  background: #101014;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.split-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.split-cell {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  min-width: 0;
+}
+
+.split-cell-right {
+  border-left: 1px solid var(--border);
+}
+
+.split-num {
+  padding: 2px 8px 2px 4px;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 11px;
+  user-select: none;
+  opacity: 0.75;
+}
+
+.split-code {
+  padding: 2px 10px 2px 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
   color: var(--text-secondary);
 }
 
-.diff-add {
-  color: #86efac;
-  background: rgba(34, 197, 94, 0.08);
+.split-cell-del {
+  background: rgba(239, 68, 68, 0.13);
 }
 
-.diff-del {
+.split-cell-del .split-code {
+  color: #fecaca;
+}
+
+.split-cell-del .split-num {
+  background: rgba(239, 68, 68, 0.18);
   color: #fca5a5;
-  background: rgba(239, 68, 68, 0.08);
 }
 
-.diff-hunk {
-  color: #93c5fd;
+.split-cell-add {
+  background: rgba(34, 197, 94, 0.12);
 }
 
-.diff-meta {
-  color: var(--text-muted);
+.split-cell-add .split-code {
+  color: #bbf7d0;
+}
+
+.split-cell-add .split-num {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+
+.split-cell-empty {
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .commit-hash {
