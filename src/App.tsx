@@ -42,12 +42,21 @@ function attentionWeight(node: FolderNode): number {
   return 4;
 }
 
+function hasAnyGit(node: FolderNode): boolean {
+  return node.hasGit || node.nestedGitCount > 0;
+}
+
 function sortNodes(nodes: FolderNode[], mode: SortMode): FolderNode[] {
   const sorted = [...nodes].sort((a, b) => {
     if (mode === "git_first") {
+      const ga = hasAnyGit(a);
+      const gb = hasAnyGit(b);
+      if (ga !== gb) return ga ? -1 : 1;
       if (a.hasGit !== b.hasGit) return a.hasGit ? -1 : 1;
     } else if (mode === "no_git_first") {
-      if (a.hasGit !== b.hasGit) return a.hasGit ? 1 : -1;
+      const ga = hasAnyGit(a);
+      const gb = hasAnyGit(b);
+      if (ga !== gb) return ga ? 1 : -1;
     } else if (mode === "attention_first") {
       const wa = attentionWeight(a);
       const wb = attentionWeight(b);
@@ -203,6 +212,17 @@ function renderStatusBadges(
   onOpenDetails: (node: FolderNode) => void
 ) {
   if (!node.hasGit || !node.git) {
+    if (node.nestedGitCount > 0) {
+      return (
+        <span
+          className="badge badge-nested"
+          title="В этой папке нет своего Git, но внутри есть подпапки с Git"
+        >
+          <span className="badge-dot" />
+          Есть Git внутри ({node.nestedGitCount})
+        </span>
+      );
+    }
     return (
       <span className="badge badge-muted" title="Обычная папка без Git">
         <span className="badge-dot" />
@@ -399,7 +419,9 @@ function FolderRow({
 
           <span
             className={`folder-icon ${
-              node.hasGit ? "folder-icon-git" : "folder-icon-plain"
+              node.hasGit || node.nestedGitCount > 0
+                ? "folder-icon-git"
+                : "folder-icon-plain"
             }`}
           >
             <IconFolder isGit={node.hasGit} />
@@ -407,13 +429,15 @@ function FolderRow({
 
           <span
             className={`folder-name ${
-              node.hasGit ? "folder-name-git" : "folder-name-plain"
+              node.hasGit || node.nestedGitCount > 0
+                ? "folder-name-git"
+                : "folder-name-plain"
             }`}
           >
             {node.name}
           </span>
 
-          {node.nestedGitCount > 0 && (
+          {node.hasGit && node.nestedGitCount > 0 && (
             <span className="nested-pill">
               +{node.nestedGitCount} внутри
             </span>
